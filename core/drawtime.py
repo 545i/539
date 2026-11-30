@@ -28,7 +28,7 @@ _SCAN_DAYS = 14
 
 # 開獎後等多久才去抓(第一次)。開完到來源站上架有時間差;搭配較短的 idle 冷卻
 # (見 autoupdate._COOLDOWN_IDLE),就算太早抓沒中,也會每幾分鐘再試,不會空等。
-# 539 另設更短的 ready_min(見 SCHEDULES)提前抓。
+# 539、天天樂另設更短的 ready_min(見 SCHEDULES)提前抓。
 READY_BUFFER_MIN = 15
 
 SOURCES = {
@@ -94,6 +94,7 @@ SCHEDULES: dict[str, DrawSchedule] = {
     "fantasy5": DrawSchedule(
         weekdays=(0, 1, 2, 3, 4, 5, 6),       # 每天
         tz="America/Los_Angeles", at=dt.time(18, 30), day_offset=-1,
+        ready_min=5,                          # sc888 上架快 → 開獎後 5 分就開始抓,沒中每 2 分再試
         note="加州每天 18:30 開獎;台灣時間是隔天早上(夏令 09:30、冬令 10:30)",
     ),
 }

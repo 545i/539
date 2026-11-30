@@ -48,7 +48,7 @@ export const SettingsView: React.FC<Props> = ({ theme, onToggleTheme }) => {
   };
 
   // ── 開獎資料更新狀態(/settings/autoupdate)──────────────
-  // stale = CSV 的最新一期比「現在應該抓得到的那一期」舊。排程每 5 分鐘檢查一次,
+  // stale = CSV 的最新一期比「現在應該抓得到的那一期」舊。排程每分鐘檢查一次,
   // 所以剛開獎完看到 stale 是正常的;真的卡住才用下面的「立即抓取」硬抓。
   const { loggedIn } = useAuth();
   const auto = useAsync(() => api.autoupdateStatus(), []);

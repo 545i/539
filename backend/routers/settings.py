@@ -87,7 +87,7 @@ def fetch_now(body: FetchNowIn | None = None, user: str = Depends(current_user))
         row = {"key": g.key, "name": g.name, "ok": False,
                "fetched": 0, "added": 0, "latest": None, "error": ""}
         try:
-            res = autoupdate.catch_up(g.key, game_data_path(g))
+            res = autoupdate.manual_fetch(g.key, game_data_path(g))
             row.update(ok=True, fetched=res["fetched"], added=res["added"],
                        latest=_iso(res["latest"]))
         except Exception as e:      # noqa: BLE001 — 抓取失敗要顯示給使用者,不是 500

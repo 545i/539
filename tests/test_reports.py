@@ -163,6 +163,21 @@ def test_fetch_now_single_game(client, monkeypatch):
     assert row["ok"] and row["added"] == 1 and row["latest"] == "2026-08-19"
 
 
+def test_fetch_now_fires_new_draw_hook_only_when_added(client, monkeypatch):
+    """手動抓到新期 → 跟排程一樣呼叫 on_added(對獎+推播);沒新期不呼叫。"""
+    import datetime as dt
+    hooked = []
+    monkeypatch.setattr(autoupdate, "_on_added_hook", hooked.append)
+    added = {"n": 1}
+    monkeypatch.setattr(autoupdate, "catch_up", lambda k, p: {
+        "fetched": 5, "added": added["n"], "latest": dt.date(2026, 8, 19)})
+    client.post(f"{P}/settings/fetch-now", json={"game": "fantasy5"}, headers=hdr("alice"))
+    assert hooked == ["fantasy5"]
+    added["n"] = 0
+    client.post(f"{P}/settings/fetch-now", json={"game": "fantasy5"}, headers=hdr("alice"))
+    assert hooked == ["fantasy5"]
+
+
 def test_fetch_now_all_games_survives_failure(client, monkeypatch):
     def fake(game_key, path):
         if game_key == "marksix":

@@ -37,11 +37,11 @@ _MIN_SPAN_DAYS = 9   # 今彩539 週一~六開獎:9 個日曆天必含 >=7 個�
 _MARKSIX_PER_PAGE = 23   # 六合彩來源站每頁期數
 _MARKSIX_PER_WEEK = 3    # 六合彩每週開獎次數(二/四/六)
 
-TICK_SECONDS = 300       # 排程多久檢查一次
-MAX_ATTEMPTS = 24        # 同一期最多自動試幾次(idle 冷卻縮短後維持足夠涵蓋;手動抓取不受限)
+TICK_SECONDS = 60        # 排程多久檢查一次(只讀本機 CSV 判斷落後,不打外站;每分鐘一次很便宜)
+MAX_ATTEMPTS = 40        # 同一期最多自動試幾次(×idle 冷卻 2 分 ≈ 涵蓋 80 分;手動抓取不受限)
 _COOLDOWN_OK = 600       # 有抓到新資料後的冷卻秒數
-_COOLDOWN_IDLE = 300     # 抓了但沒新資料(對方還沒上架 / 那天沒開獎)→ 每幾分鐘再試,不等 30 分
-_COOLDOWN_ERR = 300      # 抓取失敗後的冷卻秒數
+_COOLDOWN_IDLE = 120     # 抓了但沒新資料(對方還沒上架 / 那天沒開獎)→ 每 2 分再試
+_COOLDOWN_ERR = 180      # 抓取失敗後的冷卻秒數
 
 # 開獎前提醒:提前幾分鐘推一次「開獎前」圖卡(預設 2 小時,可用環境變數覆寫)。
 PRE_DRAW_MIN = int(os.environ.get("PRE_DRAW_LEAD_MIN", "120"))
@@ -53,6 +53,9 @@ _lock = threading.Lock()
 _status: dict[str, dict] = {}  # game_key -> {running, msg, error, done_ts, added, ...}
 _prefired: dict[str, str] = {}  # game_key -> 已推過開獎前提醒的那次開獎時刻(ISO),去重
 _scheduler = None              # 排程執行緒(全行程只起一條)
+_on_added_hook = None          # start_scheduler 註冊的 on_added;手動抓取抓到新期也要呼叫
+# catch_up 序列化:排程與手動按鈕同時抓時,後跑的那個看到 added=0,不會重複對獎/推播
+_fetch_lock = threading.Lock()
 
 
 def status(game_key: str) -> dict:
@@ -209,7 +212,8 @@ def catch_up(game_key: str, data_path: str | Path) -> dict:
 def _run(game_key: str, data_path: Path, on_done, on_added=None) -> None:
     """背景執行緒:補抓一次,把結果寫進狀態。"""
     try:
-        res = catch_up(game_key, data_path)
+        with _fetch_lock:
+            res = catch_up(game_key, data_path)
         added = res["added"]
         _set(game_key, running=False, error="", done_ts=time.time(), added=added,
              idle=added == 0,
@@ -311,6 +315,27 @@ def _loop(paths: dict[str, Path], on_done, on_added=None, on_pre_draw=None) -> N
         time.sleep(TICK_SECONDS)
 
 
+def manual_fetch(game_key: str, data_path: str | Path) -> dict:
+    """手動「檢查更新」:同步抓一次;有新期就跟排程一樣呼叫 on_added(對獎+推播)。
+
+    抓到後排程看到資料已是最新就不會再處理這期,所以 on_added 一定要在這裡補叫。
+    錯誤照常往外丟,給 API 回報給使用者。
+    """
+    with _fetch_lock:
+        res = catch_up(game_key, data_path)
+    added = res["added"]
+    _set(game_key, error="", done_ts=time.time(), added=added, idle=added == 0,
+         msg=f"手動抓取完成:重抓 {res['fetched']} 期、新增 {added} 期,"
+             f"資料已到 {res['latest']}。")
+    hook = _on_added_hook
+    if added > 0 and hook is not None:
+        try:
+            hook(game_key)
+        except Exception:          # noqa: BLE001 — 推播失敗不影響抓取結果
+            pass
+    return res
+
+
 def start_scheduler(paths: dict[str, Path], on_done=None, on_added=None,
                     on_pre_draw=None) -> bool:
     """啟動背景排程(整個行程只會起一條);回傳這次是否真的啟動。
@@ -319,7 +344,8 @@ def start_scheduler(paths: dict[str, Path], on_done=None, on_added=None,
     on_pre_draw(game_key):開獎前 PRE_DRAW_MIN 分鐘呼叫一次(開獎前圖卡提醒)。
     可以重複呼叫 —— Streamlit 每次 rerun 都會走到,第二次以後直接回 False。
     """
-    global _scheduler
+    global _scheduler, _on_added_hook
+    _on_added_hook = on_added
     with _lock:
         if _scheduler is not None and _scheduler.is_alive():
             return False

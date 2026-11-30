@@ -36,7 +36,7 @@ def test_ready_buffer():
     assert drawtime.READY_BUFFER_MIN == 15
     assert drawtime.SCHEDULES["lotto539"].ready_min == 5
     assert drawtime.SCHEDULES["marksix"].ready_min == 15
-    assert drawtime.SCHEDULES["fantasy5"].ready_min == 15
+    assert drawtime.SCHEDULES["fantasy5"].ready_min == 5
 
 
 # ── 今彩539:週一~六 20:30 台灣 ──────────────────────────
@@ -82,11 +82,11 @@ def test_fantasy5_winter_is_1030_taipei():
 
 
 def test_fantasy5_last_ready_draw_crosses_the_morning():
-    # 台灣 8/10 09:40 —— 當天那期 09:30 開,還在 15 分鐘緩衝內(ready 09:45)
-    assert drawtime.last_ready_draw("fantasy5", tpe(2026, 8, 10, 9, 40)) \
+    # 台灣 8/10 09:32 —— 當天那期 09:30 開,還在 5 分鐘緩衝內(ready 09:35)
+    assert drawtime.last_ready_draw("fantasy5", tpe(2026, 8, 10, 9, 32)) \
         == dt.date(2026, 8, 9)
-    # 09:45 之後才算抓得到
-    assert drawtime.last_ready_draw("fantasy5", tpe(2026, 8, 10, 9, 50)) \
+    # 09:35 之後才算抓得到
+    assert drawtime.last_ready_draw("fantasy5", tpe(2026, 8, 10, 9, 36)) \
         == dt.date(2026, 8, 10)
 
 

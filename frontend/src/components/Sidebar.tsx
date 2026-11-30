@@ -58,6 +58,26 @@ const LiveDrawList: React.FC = () => {
     );
   }, []);
 
+  // 手動「檢查更新」:直接打來源抓一次(後端有新期會自動對獎+推播)。需登入。
+  const { loggedIn } = useAuth();
+  const [checking, setChecking] = useState<string | null>(null);
+  const [checkMsg, setCheckMsg] = useState<Record<string, string>>({});
+  const checkNow = async (key: string) => {
+    setChecking(key);
+    setCheckMsg(m => ({ ...m, [key]: '' }));
+    try {
+      const res = await api.fetchNow(key as Parameters<typeof api.fetchNow>[0]);
+      const r = res.results[0];
+      const msg = !r ? '—' : !r.ok ? `失敗:${r.error}` : r.added > 0 ? `新增 ${r.added} 期` : '已是最新';
+      setCheckMsg(m => ({ ...m, [key]: msg }));
+      if (r?.added) reload();
+    } catch (e) {
+      setCheckMsg(m => ({ ...m, [key]: `失敗:${(e as Error).message}` }));
+    } finally {
+      setChecking(null);
+    }
+  };
+
   // 每秒更新 now 讓倒數走動
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -114,6 +134,21 @@ const LiveDrawList: React.FC = () => {
                 <span className="shrink-0 tabular-nums font-semibold text-neutral-700 dark:text-neutral-300">
                   {countdown ? `剩 ${countdown}` : '開獎中'}
                 </span>
+              </div>
+            )}
+            {loggedIn && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-[calc(10px*var(--fs))]">
+                <button
+                  type="button"
+                  disabled={checking !== null}
+                  onClick={() => checkNow(row.key)}
+                  className="underline underline-offset-2 text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white disabled:opacity-50"
+                >
+                  {checking === row.key ? '檢查中…' : '檢查更新'}
+                </button>
+                {checkMsg[row.key] && (
+                  <span className="truncate text-neutral-500 dark:text-neutral-400">{checkMsg[row.key]}</span>
+                )}
               </div>
             )}
           </div>
