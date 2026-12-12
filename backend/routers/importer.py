@@ -6,6 +6,8 @@
 **認得的四種寫法**(每一行判一次,順序有意義):
 
     02x50車                       單顆(single):1 顆號碼、50 車
+    02x150車72.2 / 02x150@72.2     補價:車數後面寫「每注價」。獨立號碼行有寫價的另併一筆
+                                   2組(逐顆每注存 ballDetail.base);一般下注行 = 整行用這個價
     09_15_19_20x20車              多顆(multi):4 顆號碼、20 車
     08_19x50車 35x100車            同一行多段:整行同一組(依行序),各段車數不同 → 逐顆車數
     08x250車 / 27x200車 / 31x150車 獨立號碼(一行一顆、各自車數):全部併成一筆 2組,
@@ -70,7 +72,11 @@ _SPLIT_RE = re.compile(r"[\n\r,,;;、]+")
 # 02x50車 / 09_15_19_20x20車 / 21_24x20(車可省略)—— x 前面是號碼(可含底線),
 # 後面是車數;結尾的「車」字寫不寫都認。號碼間 / 與 x 之間多打的底線與空白
 # (03_21_28_x50、03__21x50)一律容忍,交給 _nums 清乾淨。
-_CAR_RE = re.compile(r"^([0-9]{1,2}(?:[_\s]+[0-9]{1,2})*)[_\s]*x\s*([0-9]+)\s*車?$")
+# 車數後面可接「每注價」(補價):02x150車72.2 / 02x150@72.2;沒有「車」也沒有 @ 就不認價
+# (02x15072.2 分不出車數和價)。
+_PRICE = r"([0-9]+(?:\.[0-9]+)?)"
+_CAR_RE = re.compile(r"^([0-9]{1,2}(?:[_\s]+[0-9]{1,2})*)[_\s]*x\s*([0-9]+)\s*"
+                     rf"(?:車\s*@?\s*{_PRICE}|@\s*{_PRICE}|車)?$")
 # 同一行好幾段「號碼x車」(08_19x50車 35x100車):整行屬於同一組,各段車數不同 → 逐顆車數
 _CAR_SEG = r"\s*((?:[0-9]{1,2}[_\s]+)*[0-9]{1,2})[_\s]*x\s*([0-9]+)\s*車?\s*"
 _CAR_SEG_RE = re.compile(_CAR_SEG)
@@ -189,6 +195,8 @@ class _State:
     erhe_n: int = 0       # 已出現幾個二合下注行(決定歸到第幾組)
     # 獨立號碼行(一行一顆 x 車數):收齊後併成一筆 2組 逐顆紀錄
     indep: list[tuple[int, int, str]] = field(default_factory=list)   # (號, 車, 原文)
+    # 有寫每注價的獨立號碼行(補價):另併成一筆,不跟原價那筆的車數相加
+    indep_priced: list[tuple[int, int, str, float]] = field(default_factory=list)  # (號, 車, 原文, 每注)
     indep_at: int = -1    # 第一個獨立號碼行出現時 items 的位置(合併後插回這裡)
 
     def fail(self, line_no: int, line: str, message: str) -> None:
@@ -394,6 +402,10 @@ def parse(text: str, g: GameConfig, odds: dict) -> tuple[list[_Item], list[dict]
         segs = ([(mm.group(1), mm.group(2)) for mm in _CAR_SEG_RE.finditer(line)]
                 if not m and _CAR_MULTI_RE.match(line) else
                 [(m.group(1), m.group(2))] if m else [])
+        price = float(m.group(3) or m.group(4)) if m and (m.group(3) or m.group(4)) else None
+        if price is not None and price <= 0:
+            st.fail(line_no, line, "每注價要大於 0")
+            continue
         if segs:
             # 每段 (號碼們, 車數);同號在同一行重複就車數相加
             seg_cars: dict[int, int] = {}
@@ -416,7 +428,10 @@ def parse(text: str, g: GameConfig, odds: dict) -> tuple[list[_Item], list[dict]
             if len(segs) == 1 and len(balls) == 1 and not (g1 and g1["ball_count"] == 1):
                 if st.indep_at < 0:
                     st.indep_at = len(st.items)
-                st.indep.append((balls[0], cars, line))
+                if price is None:
+                    st.indep.append((balls[0], cars, line))
+                else:
+                    st.indep_priced.append((balls[0], cars, line, price))
                 continue
             # 二合下注行依「出現順序」歸組:第 1 個下注行 → 1組、第 2 個 → 2組。
             st.erhe_n += 1
@@ -428,11 +443,11 @@ def parse(text: str, g: GameConfig, odds: dict) -> tuple[list[_Item], list[dict]
             if not grp["enabled"]:
                 st.fail(line_no, line, f"{grp['name']}已停用,無法記入")
                 continue
-            if len(set(seg_cars.values())) > 1:
-                # 同行各段車數不同 → 這組存逐顆車數(ballDetail)
+            if len(set(seg_cars.values())) > 1 or price is not None:
+                # 同行各段車數不同 / 有寫每注價 → 走逐顆(全部同車同價時會收斂成一般紀錄)
                 try:
                     it = _per_ball_item(g, odds, grp["mode"],
-                                        [{"n": n, "cars": c, "base": None} for n, c in seg_cars.items()])
+                                        [{"n": n, "cars": c, "base": price} for n, c in seg_cars.items()])
                 except ValueError as e:
                     st.fail(line_no, line, str(e))
                     continue
@@ -542,7 +557,7 @@ def parse(text: str, g: GameConfig, odds: dict) -> tuple[list[_Item], list[dict]
 
         st.fail(line_no, line, "看不懂這一行")
 
-    if st.indep:
+    if st.indep or st.indep_priced:
         _merge_independent(st, g, odds)
     return st.items, st.errors
 
@@ -552,13 +567,18 @@ def _merge_independent(st: _State, g: GameConfig, odds: dict) -> None:
 
     同號出現多次車數相加。各顆車數都一樣時 _per_ball_item 會收斂成一般 2組 紀錄。
     """
-    lines = " / ".join(ln for _, _, ln in st.indep)
+    lines = " / ".join([ln for _, _, ln in st.indep] + [ln for _, _, ln, _ in st.indep_priced])
     grp = group_store.get_group(2)
     if grp is None or not grp["enabled"]:
         st.fail(0, lines, f"{grp['name'] if grp else '2組'}已停用,獨立號碼無法記入")
         return
-    cars: dict[int, float] = {}
     at = st.indep_at
+    priced = _priced_items(st, g, odds)
+    if not st.indep:
+        st.items[at:at] = priced
+        return
+    lines = " / ".join(ln for _, _, ln in st.indep)
+    cars: dict[int, float] = {}
     exist = next((i for i, it in enumerate(st.items) if it.mode == "multi"), None)
     if exist is not None:
         old = st.items.pop(exist)
@@ -579,7 +599,38 @@ def _merge_independent(st: _State, g: GameConfig, odds: dict) -> None:
         st.fail(0, lines, str(e))
         return
     item.line = lines
-    st.items.insert(max(0, min(at, len(st.items))), item)
+    at = max(0, min(at, len(st.items)))
+    st.items[at:at] = [item, *priced]
+
+
+def _priced_items(st: _State, g: GameConfig, odds: dict) -> list[_Item]:
+    """補價獨立號碼行 → 2組 逐顆紀錄(每顆用自己寫的每注價)。
+
+    同號同價車數相加;同號不同價放進下一筆(一筆裡同號只能一個價)。
+    """
+    buckets: list[dict[int, list]] = []          # 每筆:號 → [車, 每注, 原文們]
+    for n, c, ln, p in st.indep_priced:
+        b = next((b for b in buckets if n not in b or b[n][1] == p), None)
+        if b is None:
+            b = {}
+            buckets.append(b)
+        if n in b:
+            b[n][0] += c
+            b[n][2].append(ln)
+        else:
+            b[n] = [c, p, [ln]]
+    out: list[_Item] = []
+    for b in buckets:
+        lines = " / ".join(ln for v in b.values() for ln in v[2])
+        try:
+            item = _per_ball_item(g, odds, "multi",
+                                  [{"n": n, "cars": v[0], "base": v[1]} for n, v in b.items()])
+        except ValueError as e:
+            st.fail(0, lines, str(e))
+            continue
+        item.line = lines
+        out.append(item)
+    return out
 
 
 def _resolve_cycle_id(user: str, cycle_id: int | None) -> int | None:
@@ -620,7 +671,8 @@ def to_record(item: _Item, g: GameConfig, bet_date: str, issue: str,
         "baseCost": round(item.base_cost, 4),   # 每單位基礎成本(逐筆可改)
         "ballDeltas": item.ball_deltas,         # 二合個別號碼加價 {"15": 2.0};沒有就 {}
         "pillars": item.pillars,                # 1800碰自訂分柱(對獎依各柱 ∩ 開獎相乘);標準分柱 []
-        "ballDetail": item.ball_detail,         # 二合逐顆車數/每注 [{n, cars, base}];一般紀錄 []
+        "ballDetail": item.ball_detail,         # 二合逐顆 [{n, cars, base, cost, markup}];一般紀錄 []
+        "markup": round(sum(d.get("markup", 0) for d in item.ball_detail), 2),  # 這筆補價的漲價合計
         "payout": 0,
         "pnl": 0,
     }
@@ -757,7 +809,10 @@ def _per_ball_item(g: GameConfig, odds: dict, mode: str, detail: list[dict]) -> 
     grp = group_store.get_group(group_store.MODE_TO_GID[mode])
     name = grp["name"] if grp else mode
     cost = sum(r["cars"] * r["base"] * notes for r in rows)
-    parts = [f"{r['n']:02d}號 {_g(r['cars'])} 車 × {_money(r['base'] * notes)}/車" for r in rows]
+    parts = [f"{r['n']:02d}號 {_g(r['cars'])} 車 × {_money(r['base'] * notes)}/車"
+             + (f"(每注 {_g(r['base'])},漲 {_g(round(r['base'] - default_base, 4))})"
+                if round(r["base"] - default_base, 4) else "")
+             for r in rows]
     each = " ".join(f"{r['n']:02d}×{_g(r['cars'])}車" for r in rows)
     return _Item(
         mode=mode,
@@ -769,7 +824,11 @@ def _per_ball_item(g: GameConfig, odds: dict, mode: str, detail: list[dict]) -> 
         line="",
         cost_expr=f"{' + '.join(parts)} = {_money(cost)}",
         base_cost=default_base,
-        ball_detail=[{**r, "base": round(r["base"], 4)} for r in rows],
+        # cost / markup:逐顆小計與漲價(每注高出版盤口的部分),給預覽逐顆列出;金額只在後端算
+        ball_detail=[{**r, "base": round(r["base"], 4),
+                      "cost": round(r["cars"] * r["base"] * notes, 2),
+                      "markup": round(r["cars"] * (r["base"] - default_base) * notes, 2)}
+                     for r in rows],
     )
 
 

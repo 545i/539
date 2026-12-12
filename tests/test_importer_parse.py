@@ -183,3 +183,71 @@ def test_independent_single_ball_lines_go_to_group2(env):
     assert errors == []
     assert [it.mode for it in items] == ["single", "multi"]
     assert _detail(items[1]) == [(8, 50), (19, 50), (35, 50), (12, 30), (27, 5)]
+
+
+# ── 補價:車數後面直接寫每注價(02x150車72.2 / 02x150@72.2)────────────
+# 2026-12-12 真實案例:原單 02/12/22 各 600/550/700 車,之後各補到 750 車、
+# 補的那批每注價不同。同號兩種價存不進同一筆 → 有寫價的另併一筆「補價」紀錄。
+# 測試盤口每注 72.5(2755/38),漲幅與真實單相同(+0.4 / +1.2)。
+_TOPUP = "02x600車\n12x550車\n22x700車\n02x150車72.9\n12x200車73.7\n22x50車72.9"
+
+
+def _detail_base(item):
+    return [(d["n"], d["cars"], d["base"]) for d in item.ball_detail]
+
+
+def test_priced_lines_become_separate_record(env):
+    items, errors = _parse(env, _TOPUP)
+    assert errors == []
+    assert [it.mode for it in items] == ["multi", "multi"]
+    assert _detail(items[0]) == [(2, 600), (12, 550), (22, 700)]
+    assert _detail_base(items[1]) == [(2, 150, 72.9), (12, 200, 73.7), (22, 50, 72.9)]
+
+
+def test_priced_record_markup_matches_hand_ledger(env):
+    """漲價收入 = 02、22 共 200 車 × 38 支 × 0.4 + 12 共 200 車 × 38 支 × 1.2 = 12160。"""
+    items, _ = _parse(env, _TOPUP)
+    at_base = (150 + 200 + 50) * 2755
+    assert items[1].cost - at_base == pytest.approx(3040 + 9120)
+    assert "漲" in items[1].cost_expr
+
+
+def test_price_with_at_sign(env):
+    items, errors = _parse(env, "02x150@72.9\n12x200 @ 73.7")
+    assert errors == []
+    assert _detail_base(items[0]) == [(2, 150, 72.9), (12, 200, 73.7)]
+
+
+def test_priced_same_ball_same_price_sums(env):
+    items, errors = _parse(env, "02x100車72.9\n12x100車72.9\n02x50車72.9")
+    assert errors == []
+    assert len(items) == 1
+    assert sorted(_detail(items[0])) == [(2, 150), (12, 100)]
+
+
+def test_priced_same_ball_two_prices_split(env):
+    """同號兩種補價 → 分成兩筆,不合併成錯的價。"""
+    items, errors = _parse(env, "02x100車72.9\n02x50車73.5")
+    assert errors == []
+    assert len(items) == 2
+    assert [(it.units, it.base_cost) for it in items] == [(100, 72.9), (50, 73.5)]
+
+
+def test_priced_group_line_uses_price_for_all_balls(env):
+    items, errors = _parse(env, "09_15x20車73")
+    assert errors == []
+    assert items[0].balls == [9, 15] and items[0].units == 20
+    assert items[0].cost == pytest.approx(2 * 20 * 73 * 38)
+
+
+def test_priced_record_exposes_per_ball_breakdown(env):
+    """預覽要逐顆列出小計與漲價(後端算,前端只顯示)。"""
+    g, _ = env
+    items, _ = _parse(env, _TOPUP)
+    rows = {d["n"]: d for d in items[1].ball_detail}
+    assert rows[2]["markup"] == pytest.approx(150 * 38 * 0.4)
+    assert rows[12]["markup"] == pytest.approx(200 * 38 * 1.2)
+    assert rows[12]["cost"] == pytest.approx(200 * 38 * 73.7)
+    rec = importer.to_record(items[1], g, "2026-12-12", "")
+    assert rec["markup"] == pytest.approx(12160)
+    assert importer.to_record(items[0], g, "2026-12-12", "")["markup"] == 0

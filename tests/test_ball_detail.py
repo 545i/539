@@ -51,7 +51,8 @@ def test_recost_per_ball(env):
     g, odds = env
     it = importer._recost(g, odds, "single", [], 1, 0, ball_detail=DETAIL)
     assert it.cost == pytest.approx((8 * 72.5 + 5 * 74.5) * 38)
-    assert it.ball_detail == [{"n": 13, "cars": 8.0, "base": 72.5}, {"n": 27, "cars": 5.0, "base": 74.5}]
+    assert it.ball_detail == [{"n": 13, "cars": 8.0, "base": 72.5, "cost": 22040.0, "markup": 0.0},
+                              {"n": 27, "cars": 5.0, "base": 74.5, "cost": 14155.0, "markup": 380.0}]
     assert it.balls == [13, 27] and it.ball_deltas == {}
     assert "13" in it.play_type and "27" in it.play_type   # 不同車數 → playType 列出逐顆
     assert "13號" in it.cost_expr and "27號" in it.cost_expr
@@ -158,7 +159,7 @@ def test_batch_edit_per_ball_and_resettle(client, env):
     assert rec["selectedBalls"] == [13, 27]
     assert rec["cost"] == round((8 * 72.5 + 5 * 74.5) * 38)
     assert rec["payout"] == round(8 * float(odds["win_payout"]))
-    assert rec["ballDetail"][1] == {"n": 27, "cars": 5.0, "base": 74.5}
+    assert rec["ballDetail"][1] == {"n": 27, "cars": 5.0, "base": 74.5, "cost": 14155.0, "markup": 380.0}
     # 作廢還原成編輯前(沒有 ballDetail 的一般紀錄)
     log = client.get(f"{P}/audit", headers=ALICE).json()[0]
     client.post(f"{P}/audit/{log['id']}/void", headers=ALICE)

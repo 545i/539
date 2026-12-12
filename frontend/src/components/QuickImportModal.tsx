@@ -40,7 +40,8 @@ interface DraftItem {
   base: number; // 每單位基礎成本(二合每注/連碰每碰…);預設帶版盤口,可逐筆改
   deltas: Record<number, number>; // 二合(1組/2組)個別號碼加價 {15: 2}(每注基礎 +N);用號碼按鈕設定
   pillars: number[][]; // 1800碰自訂分柱(後端解析出來,原樣送回);空 = 標準三柱
-  detail: {n: number; cars: number}[]; // 二合逐顆車數(獨立號碼 / 同行多段);空 = 全部同車數
+  detail: {n: number; cars: number; base?: number}[]; // 二合逐顆車數(獨立號碼 / 同行多段);空 = 全部同車數。
+  // base 只在該顆有自己的每注價(補價 02x150車72.2)時才有,送出時優先用它
 }
 
 // 與後端 importer._norm 對齊:全形數字 / 全形底線攤平,比對柱別行原文用
@@ -77,10 +78,10 @@ function deltasPayload(d: DraftItem): Record<string, number> {
   return out;
 }
 
-// 送後端的 ball_detail:二合逐顆車數(每注成本沿用這筆的基礎成本);沒有逐顆就不帶
+// 送後端的 ball_detail:二合逐顆車數;每注 = 該顆自己的補價,沒有就沿用這筆的基礎成本;沒有逐顆就不帶
 function detailPayload(d: DraftItem): {n: number; cars: number; base: number | null}[] | undefined {
   if ((d.mode !== 'single' && d.mode !== 'multi') || d.detail.length === 0) return undefined;
-  return d.detail.map(x => ({n: x.n, cars: x.cars, base: d.base > 0 ? d.base : null}));
+  return d.detail.map(x => ({n: x.n, cars: x.cars, base: x.base ?? (d.base > 0 ? d.base : null)}));
 }
 
 // 號碼加價(取代手打「15:2」):點號碼選取(可多選)→ 按加價按鈕,或直接輸入「每注成本」
@@ -218,7 +219,9 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<number | null>(null);
   // 每筆試算成本 + 計算式(對齊 draftItems;算不出來的 null)
-  const [costs, setCosts] = useState<({cost: number; expr: string} | null)[]>([]);
+  // 預覽試算結果(全部來自後端 dry_run):成本、算式、漲價合計、逐顆明細(補價 / 逐顆車數才有)
+  type BallCost = {n: number; cars: number; base: number; cost: number; markup: number};
+  const [costs, setCosts] = useState<({cost: number; expr: string; markup: number; baseCost: number; rows: BallCost[]} | null)[]>([]);
   const [costBusy, setCostBusy] = useState(false);
   // 🟡 防呆提醒(期號格式 / 大車支 / 舊日期 / 重複):黃色列出、不阻斷上傳
   const [warnings, setWarnings] = useState<QuickImportWarningDTO[]>([]);
@@ -379,14 +382,23 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
         setWarnings(res.warnings ?? []);
         // 後端把算不出來的收進 errors(line_no = 1-based draft 序),其餘依序在 items
         const errLines = new Set(res.errors.map(e => e.line_no));
-        const arr: ({cost: number; expr: string} | null)[] = [];
+        const arr: ({cost: number; expr: string; markup: number; baseCost: number; rows: BallCost[]} | null)[] = [];
         let k = 0;
         for (let i = 1; i <= items.length; i++) {
           if (errLines.has(i)) {
             arr.push(null);
           } else {
             const rec = res.items[k]?.record ?? {};
-            arr.push({cost: typeof rec.cost === 'number' ? rec.cost : 0, expr: String(rec.costExpr ?? '')});
+            arr.push({
+              cost: typeof rec.cost === 'number' ? rec.cost : 0,
+              expr: String(rec.costExpr ?? ''),
+              markup: typeof rec.markup === 'number' ? rec.markup : 0,
+              baseCost: Number(rec.baseCost ?? 0),   // 版盤口每注(漲幅 = 該顆每注 − 這個)
+              rows: ((rec.ballDetail as BallCost[] | undefined) ?? []).map(r => ({
+                n: Number(r.n), cars: Number(r.cars), base: Number(r.base),
+                cost: Number(r.cost ?? 0), markup: Number(r.markup ?? 0),
+              })),
+            });
             k++;
           }
         }
@@ -447,8 +459,12 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
           base: num(it.record.baseCost),
           deltas: {},
           pillars: (it.record.pillars as number[][] | undefined) ?? [],
-          detail: ((it.record.ballDetail as {n: number; cars: number}[] | undefined) ?? [])
-            .map(x => ({n: Number(x.n), cars: Number(x.cars)})),
+          detail: ((it.record.ballDetail as {n: number; cars: number; base?: number}[] | undefined) ?? [])
+            .map(x => {
+              // 每注跟這筆基礎成本不同 = 這顆有寫補價 → 保留,送出時不被基礎成本蓋掉
+              const own = Number(x.base) > 0 && Math.abs(Number(x.base) - num(it.record.baseCost)) > 1e-6;
+              return {n: Number(x.n), cars: Number(x.cars), ...(own ? {base: Number(x.base)} : {})};
+            }),
         })),
       );
     } catch (e) {
@@ -555,6 +571,7 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
   };
 
   const costTotal = costs.reduce((s, c) => s + (c ? c.cost : 0), 0);
+  const markupTotal = costs.reduce((s, c) => s + (c ? c.markup : 0), 0);
 
   const setDraft = (i: number, patch: Partial<DraftItem>) =>
     setDraftItems(prev => prev.map((d, j) => (j === i ? {...d, ...patch} : d)));
@@ -749,6 +766,7 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
             <div className="mt-2 text-[calc(10px*var(--fs))] text-neutral-400 leading-relaxed space-y-0.5">
               <div>下注行<strong>依出現順序</strong>歸組:第 1 行 → 1組、第 2 行 → 2組。<code>21_24x20車</code> = 20 車(<strong>車字可省略</strong>,<code>21_24x20</code> 也認)</div>
               <div>逐顆車數:<code>08_19x50車 35x100車</code>(同一行多段 = 同一組、各顆車數不同);一行只有一顆的 <code>35x100車</code> = 獨立號碼,一律併進 2組</div>
+              <div>補價:<code>02x150車72.2</code>(或 <code>02x150@72.2</code>)= 這 150 車每注 72.2,另併一筆「補價」,漲價逐顆列在預覽</div>
               <div>一行選號 + <code>八顆三星1200</code> = 星碰三星(不足八顆會自動往上補足,可在預覽手改)</div>
               <div><code>10_18</code> / <code>20_29</code> / <code>其他400</code> 三行 = 1800碰 4 支</div>
               <div>自訂分柱:<code>20_29(去除24)</code> / <code>30_39</code> / <code>其他100</code> —— 前兩行合計最多 19 顆,去除的號碼併入「其他」</div>
@@ -802,6 +820,15 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
                               onChange={e => setDraft(i, {detail: d.detail.map((y, j) => (j === k ? {...y, cars: Number(e.target.value)} : y))})}
                               className={`w-16 ${inputCls} text-right text-[calc(11px*var(--fs))]`} />
                             <span className="text-neutral-400">車</span>
+                            {x.base !== undefined && (
+                              <>
+                                <span className="text-amber-600 dark:text-amber-400">@</span>
+                                <input type="number" inputMode="decimal" min={0} step="0.1" value={x.base}
+                                  title={`${String(x.n).padStart(2, '0')} 號這批的每注價(補價)`}
+                                  onChange={e => setDraft(i, {detail: d.detail.map((y, j) => (j === k ? {...y, base: Number(e.target.value)} : y))})}
+                                  className={`w-20 ${inputCls} text-right text-[calc(11px*var(--fs))] text-amber-700 dark:text-amber-400`} />
+                              </>
+                            )}
                           </label>
                         ))}
                       </div>
@@ -846,7 +873,36 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
                     title="填了就直接依這個中獎數結算(不必期數);留空 = 待開獎"
                     className={`${cls} ${inputCls} text-right`} />
                 );
-                const costLine = (i: number) => (
+                const fmtN = (v: number) => String(Math.round(v * 10000) / 10000);
+                // 漲 / 跌都要看得出方向:+0.4、−0.3;金額 +$3,040、−$1,710
+                const signN = (v: number) => (v < 0 ? `−${fmtN(-v)}` : `+${fmtN(v)}`);
+                const signMoney = (v: number) => (v < 0 ? `−${money(-v)}` : `+${money(v)}`);
+                const costLine = (i: number) => costs[i] && costs[i]!.rows.length > 0 ? (
+                  <div className="text-[calc(10px*var(--fs))] text-neutral-500 dark:text-neutral-400 font-mono">
+                    <div className="grid grid-cols-[auto_1fr_1fr_1fr_1fr] gap-x-3 gap-y-0.5 items-baseline">
+                      <span>號</span><span className="text-right">車</span><span className="text-right">每注</span>
+                      <span className="text-right">漲價</span><span className="text-right">小計</span>
+                      {costs[i]!.rows.map(r => (
+                        <React.Fragment key={r.n}>
+                          <span className="font-bold text-neutral-800 dark:text-neutral-200">{String(r.n).padStart(2, '0')}</span>
+                          <span className="text-right">{fmtN(r.cars)}</span>
+                          <span className={`text-right ${r.markup ? 'text-amber-700 dark:text-amber-400' : ''}`}>
+                            {fmtN(r.base)}{r.markup ? `(${signN(r.base - costs[i]!.baseCost)})` : ''}
+                          </span>
+                          <span className={`text-right ${r.markup ? 'text-amber-700 dark:text-amber-400' : ''}`}>{r.markup ? signMoney(r.markup) : '—'}</span>
+                          <span className="text-right text-neutral-700 dark:text-neutral-300">{money(r.cost)}</span>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2 mt-1 pt-1 border-t border-black/[0.06] dark:border-white/[0.06]">
+                      <span>
+                        {costs[i]!.rows.length} 顆 · 合計 {fmtN(costs[i]!.rows.reduce((a, r) => a + r.cars, 0))} 車
+                        {costs[i]!.markup !== 0 && <span className="text-amber-700 dark:text-amber-400"> · 漲價 {signMoney(costs[i]!.markup)}</span>}
+                      </span>
+                      <span className="font-bold text-neutral-800 dark:text-neutral-200 whitespace-nowrap">{money(costs[i]!.cost)}</span>
+                    </div>
+                  </div>
+                ) : (
                   <div className="flex items-baseline justify-between gap-2 text-[calc(10px*var(--fs))] text-neutral-500 dark:text-neutral-400">
                     <span className="font-mono break-all">
                       {costs[i] ? (costs[i]!.expr || '—') : (costBusy ? '試算中…' : '—')}
@@ -861,6 +917,9 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
                     <span className="px-1.5 py-0.5 rounded-full bg-black/5 dark:bg-white/10 text-[calc(10px*var(--fs))] mr-1.5 whitespace-nowrap">
                       {MODE_LABEL[d.mode]}
                     </span>
+                    {d.detail.some(x => x.base !== undefined) && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[calc(10px*var(--fs))] mr-1.5 whitespace-nowrap">補價</span>
+                    )}
                     {d.playType}
                     {d.incomplete && (
                       <div className="text-[calc(10px*var(--fs))] text-amber-700 dark:text-amber-400 mt-0.5">⚠ 顆數不足,請手動補齊號碼</div>
@@ -896,6 +955,12 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
                         <span className="text-[calc(12px*var(--fs))] font-semibold text-neutral-700 dark:text-neutral-200">總下注成本{costBusy && ' (試算中…)'}</span>
                         <span className="font-mono font-bold text-neutral-900 dark:text-white">{money(costTotal)}</span>
                       </div>
+                      {markupTotal !== 0 && (
+                        <div className="flex items-center justify-between px-3 py-1.5 text-[calc(11px*var(--fs))] text-amber-700 dark:text-amber-400">
+                          <span>其中漲價</span>
+                          <span className="font-mono font-bold">{markupTotal < 0 ? `−${money(-markupTotal)}` : money(markupTotal)}</span>
+                        </div>
+                      )}
                     </div>
 
                     {/* sm 以上:表格 */}
@@ -936,6 +1001,12 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
                               {money(costTotal)}
                             </td>
                           </tr>
+                          {markupTotal !== 0 && (
+                            <tr className="text-amber-700 dark:text-amber-400">
+                              <td colSpan={3} className="px-3 py-1.5 text-right font-sans">其中漲價</td>
+                              <td className="px-3 py-1.5 text-right font-mono font-bold whitespace-nowrap">{markupTotal < 0 ? `−${money(-markupTotal)}` : money(markupTotal)}</td>
+                            </tr>
+                          )}
                         </tfoot>
                       </table>
                     </div>
