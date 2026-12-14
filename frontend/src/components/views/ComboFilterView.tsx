@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { api, DrawDTO, GameKey } from '../../api/client';
 import { useGame } from '../../api/useGame';
 import {
@@ -9,41 +10,52 @@ import {
 // 組合篩選:39 選 5 全部 575,757 組,用奇偶/大小/和值/跨度/連號/號碼標記縮小範圍。
 // 移植自外部「39 選 5 組合空間動態面積分析系統」(2026-12-14),純前端計算。
 // 與原站不同處:不寫「命中率提高 N 倍」——改用歷史開獎回測,直接比「範圍佔比」跟「實際落在範圍內的比例」。
+// 2026-12-14 使用者要求:操作簡化 + 用容器把區塊分開。
+//   - 號碼改「點一下必含、再點排除、再點取消」,不用先選筆;任含(OR)從畫面拿掉(引擎仍支援)
+//   - 和值給常用範圍一鍵選;大小/跨度/連號收進「更多條件」
 
-const GAMES: { key: GameKey; label: string }[] = [
-  { key: 'lotto539', label: '今彩 539' },
-  { key: 'fantasy5', label: '天天樂' },
-];
+const GAME_LABEL: Record<string, string> = { lotto539: '今彩 539', fantasy5: '天天樂' };
 type ViewTab = 'area' | 'bitmap' | 'curve';
 const pad2 = (n: number) => n.toString().padStart(2, '0');
 const fmt = (n: number) => n.toLocaleString('zh-TW');
 
+const CARD = 'rounded-2xl bg-white dark:bg-[#121212] border border-black/[0.08] dark:border-white/[0.08] p-4 sm:p-5';
 const LINK = 'text-xs text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:underline';
-const H = 'text-xs font-semibold text-neutral-800 dark:text-neutral-100';
+const LABEL = 'text-xs text-neutral-500 dark:text-neutral-400 mb-1.5';
 
-const Toggle: React.FC<{ on: boolean; onClick: () => void; children: React.ReactNode }> = ({ on, onClick, children }) => (
+const CardTitle: React.FC<{ step?: string; title: string; right?: React.ReactNode }> = ({ step, title, right }) => (
+  <div className="flex items-baseline justify-between mb-4">
+    <h3 className="text-sm font-bold text-neutral-900 dark:text-white">
+      {step && <span className="text-neutral-400 mr-1.5">{step}</span>}{title}
+    </h3>
+    {right}
+  </div>
+);
+
+const Chip: React.FC<{ on: boolean; onClick: () => void; children: React.ReactNode }> = ({ on, onClick, children }) => (
   <button type="button" onClick={onClick}
-    className={`px-2 py-1 text-xs border-b-2 transition-colors ${on
-      ? 'border-neutral-900 dark:border-white text-neutral-900 dark:text-white font-semibold'
-      : 'border-transparent text-neutral-400 line-through'}`}>
+    className={`px-3 py-1.5 rounded-lg text-xs transition-colors ${on
+      ? 'bg-neutral-900 text-white dark:bg-white dark:text-black font-semibold'
+      : 'bg-black/[0.04] dark:bg-white/[0.06] text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'}`}>
     {children}
   </button>
 );
 
 const NumIn: React.FC<{ v: number; min: number; max: number; onChange: (n: number) => void }> = ({ v, min, max, onChange }) => (
-  <input type="number" value={v} min={min} max={max}
+  <input type="number" inputMode="numeric" value={v} min={min} max={max}
     onChange={e => { const n = Number(e.target.value); if (Number.isFinite(n)) onChange(Math.max(min, Math.min(max, n))); }}
-    className="w-16 bg-transparent border-b border-neutral-300 dark:border-neutral-600 text-center text-sm font-mono py-0.5 focus:outline-none focus:border-neutral-900 dark:focus:border-white" />
+    className="w-16 rounded-lg bg-black/[0.04] dark:bg-white/[0.06] text-center text-sm font-mono py-1.5 focus:outline-none focus:ring-1 focus:ring-neutral-400" />
 );
 
-const MARK_LABEL: Record<string, string> = { '1': '必含', '2': '任含', '-1': '排除' };
+const SUM_QUICK: [number, number][] = [[15, 185], [75, 125], [80, 120], [90, 110]];
+const sameArr = (a: boolean[], b: boolean[]) => a.every((x, i) => x === b[i]);
 
 export const ComboFilterView: React.FC = () => {
   const space = useMemo(() => buildSpace(), []);
   const [f, setF] = useState<FilterState>(defaultFilter);
-  const [brush, setBrush] = useState<BallMark>(2);
   const [tab, setTab] = useState<ViewTab>('area');
   const [bmpSort, setBmpSort] = useState<'lex' | 'sum'>('lex');
+  const [more, setMore] = useState(false);
   // 回測遊戲跟著頁首的遊戲切換;六合彩不是 39 選 5,退回 539
   const { gameKey } = useGame();
   const game: GameKey = gameKey === 'fantasy5' ? 'fantasy5' : 'lotto539';
@@ -63,20 +75,26 @@ export const ComboFilterView: React.FC = () => {
   const back = useMemo(() => {
     const valid = draws.filter(d => d.nums?.length === 5);
     const hit = valid.filter(d => matchOne(f, d.nums)).length;
-    const recent = valid.slice(-100);
-    const hitRecent = recent.filter(d => matchOne(f, d.nums)).length;
-    return { n: valid.length, hit, nRecent: recent.length, hitRecent, last: valid[valid.length - 1] };
+    return { n: valid.length, hit, last: valid[valid.length - 1] };
   }, [draws, f]);
 
   const pct = (result.matched / TOTAL) * 100;
+  const backPct = back.n ? (back.hit / back.n) * 100 : null;
   const set = (patch: Partial<FilterState>) => setF(p => ({ ...p, ...patch }));
   const flip = (arr: boolean[], i: number) => arr.map((b, j) => (j === i ? !b : b));
-  const markBall = (n: number) => setF(p => {
+  // 點一下:不限 → 必含 → 排除 → 不限
+  const cycleBall = (n: number) => setF(p => {
     const marks = [...p.marks];
-    marks[n] = marks[n] === brush ? 0 : brush;
+    marks[n] = (marks[n] === 0 ? 1 : marks[n] === 1 ? -1 : 0) as BallMark;
     return { ...p, marks };
   });
-  const orCount = f.marks.filter(m => m === 2).length;
+  const nAnd = f.marks.filter(m => m === 1).length;
+  const nNot = f.marks.filter(m => m === -1).length;
+  // 快速組合是否選中:比對時不看號碼標記(點號碼不該讓預設失去高亮)
+  const noMarks = (x: FilterState) => JSON.stringify({ ...x, marks: [], orMinHits: 0 });
+  const presetOn = PRESETS.find(p => noMarks(p.apply(defaultFilter())) === noMarks(f))?.id;
+  const moreActive = !sameArr(f.bigAllowed, defaultFilter().bigAllowed) || !sameArr(f.consecAllowed, defaultFilter().consecAllowed)
+    || f.spanMin !== 4 || f.spanMax !== 38;
 
   const exportCsv = () => {
     const blob = new Blob(['﻿' + toCsv(space, result)], { type: 'text/csv;charset=utf-8' });
@@ -88,162 +106,150 @@ export const ComboFilterView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-200 max-w-5xl">
-      <header className="space-y-1">
-        <h2 className="text-lg font-bold text-neutral-900 dark:text-white">組合篩選 · 39 選 5</h2>
-        <p className="text-xs text-neutral-500 leading-relaxed">
-          539 一共有 575,757 種開法。加條件可以把「不想買的」刪掉,看剩多少組。
-          <span className="text-neutral-400">篩選只是縮小你要買的範圍,不會讓開獎號碼更容易落在裡面——下方「歷史回測」可以直接驗證。</span>
+    <div className="space-y-4 animate-in fade-in duration-200 max-w-6xl">
+      {/* 結果 */}
+      <section className={CARD}>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+          <div>
+            <div className="text-[11px] text-neutral-400">剩下組數(全買要幾注)</div>
+            <div className="font-mono text-2xl sm:text-3xl font-bold text-neutral-900 dark:text-white">{fmt(result.matched)}</div>
+            <div className="text-[11px] text-neutral-400">全部 {fmt(TOTAL)} 組</div>
+          </div>
+          <div>
+            <div className="text-[11px] text-neutral-400">範圍佔比</div>
+            <div className="font-mono text-2xl sm:text-3xl font-bold text-neutral-900 dark:text-white">{pct.toFixed(2)}%</div>
+            <div className="text-[11px] text-neutral-400">刪掉 {fmt(TOTAL - result.matched)} 組</div>
+          </div>
+          <div className="col-span-2 sm:col-span-1">
+            <div className="text-[11px] text-neutral-400">歷史回測({GAME_LABEL[game]} {fmt(back.n)} 期)</div>
+            <div className="font-mono text-2xl sm:text-3xl font-bold text-neutral-900 dark:text-white">{backPct === null ? '—' : `${backPct.toFixed(2)}%`}</div>
+            <div className="text-[11px] text-neutral-400">{fmt(back.hit)} 期開出的號碼在範圍內</div>
+          </div>
+        </div>
+        <p className="mt-4 pt-3 border-t border-black/[0.06] dark:border-white/[0.06] text-xs text-neutral-500 leading-relaxed">
+          {backPct === null ? '讀取開獎資料中…'
+            : Math.abs(backPct - pct) < 3
+              ? `回測 ${backPct.toFixed(1)}% ≈ 佔比 ${pct.toFixed(1)}%:這組條件沒有讓開獎更容易落在範圍內,只是少買。`
+              : `回測 ${backPct.toFixed(1)}% 跟佔比 ${pct.toFixed(1)}% 差 ${Math.abs(backPct - pct).toFixed(1)} 個百分點${back.n < 300 ? '(期數少,可能只是巧合)' : ''}。`}
+          {back.last && <span className="text-neutral-400"> 最新一期 {back.last.nums.map(pad2).join(' ')} {matchOne(f, back.last.nums) ? '在範圍內' : '不在範圍內'}。</span>}
         </p>
-      </header>
-
-      {/* 數字列 */}
-      <section className="flex flex-wrap gap-x-10 gap-y-4 border-b border-black/[0.06] dark:border-white/[0.06] pb-5">
-        <div>
-          <div className="text-[11px] text-neutral-400">剩下組數</div>
-          <div className="font-mono text-2xl font-bold text-neutral-900 dark:text-white">{fmt(result.matched)}</div>
-          <div className="text-[11px] text-neutral-400">/ {fmt(TOTAL)}</div>
-        </div>
-        <div>
-          <div className="text-[11px] text-neutral-400">範圍佔比</div>
-          <div className="font-mono text-2xl font-bold text-neutral-900 dark:text-white">{pct.toFixed(2)}%</div>
-          <div className="text-[11px] text-neutral-400">刪掉 {fmt(TOTAL - result.matched)} 組</div>
-        </div>
-        <div>
-          <div className="text-[11px] text-neutral-400">歷史回測({GAMES.find(g => g.key === game)?.label} 全部 {fmt(back.n)} 期)</div>
-          <div className="font-mono text-2xl font-bold text-neutral-900 dark:text-white">
-            {back.n ? ((back.hit / back.n) * 100).toFixed(2) : '—'}%
-          </div>
-          <div className="text-[11px] text-neutral-400">
-            {fmt(back.hit)} 期落在範圍內 · 近 {back.nRecent} 期 {back.hitRecent} 期
-          </div>
-        </div>
-        <div>
-          <div className="text-[11px] text-neutral-400">全部買完要幾注</div>
-          <div className="font-mono text-2xl font-bold text-neutral-900 dark:text-white">{fmt(result.matched)}</div>
-          <div className="text-[11px] text-neutral-400">計算 {result.ms.toFixed(0)} ms</div>
-        </div>
       </section>
-      <p className="text-[11px] text-neutral-400 leading-relaxed -mt-5">
-        怎麼看:「範圍佔比」跟「歷史回測」差不多 = 這組條件沒有偏好,只是少買。回測明顯高於佔比才代表條件抓到了什麼(樂透通常不會)。
-        回測遊戲跟著上方的遊戲切換(六合彩不是 39 選 5,以今彩 539 回測)。
-        {back.last && <span className="ml-3">最新一期 {back.last.nums.map(pad2).join(' ')} {matchOne(f, back.last.nums) ? '在範圍內' : '不在範圍內'}</span>}
-      </p>
 
-      <div className="grid gap-10 lg:grid-cols-[320px_1fr]">
-        {/* 左:條件 */}
-        <div className="space-y-5 divide-y divide-black/[0.06] dark:divide-white/[0.06]">
-          <section className="space-y-1.5">
-            <h3 className={H}>快速組合</h3>
-            <div className="flex flex-col gap-1">
-              {PRESETS.map(p => (
-                <button key={p.id} type="button" onClick={() => setF(p.apply(defaultFilter()))} className="text-left group">
-                  <span className="text-sm text-neutral-800 dark:text-neutral-200 group-hover:underline">{p.label}</span>
-                  <span className="text-[11px] text-neutral-400 ml-2">{p.desc}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="pt-4 space-y-1">
-            <h3 className={H}>單數顆數(奇偶比)</h3>
-            <div className="flex flex-wrap">
-              {f.oddAllowed.map((on, i) => (
-                <Toggle key={i} on={on} onClick={() => set({ oddAllowed: flip(f.oddAllowed, i) })}>{i}單{5 - i}雙</Toggle>
-              ))}
-            </div>
-          </section>
-
-          <section className="pt-4 space-y-1">
-            <h3 className={H}>大號顆數(20–39 算大)</h3>
-            <div className="flex flex-wrap">
-              {f.bigAllowed.map((on, i) => (
-                <Toggle key={i} on={on} onClick={() => set({ bigAllowed: flip(f.bigAllowed, i) })}>{i}大{5 - i}小</Toggle>
-              ))}
-            </div>
-          </section>
-
-          <section className="pt-4 space-y-2">
-            <h3 className={H}>號碼總和(15–185)</h3>
-            <div className="flex items-center gap-2 text-sm">
-              <NumIn v={f.sumMin} min={15} max={f.sumMax} onChange={n => set({ sumMin: n })} />
-              <span className="text-neutral-400">到</span>
-              <NumIn v={f.sumMax} min={f.sumMin} max={185} onChange={n => set({ sumMax: n })} />
-            </div>
-          </section>
-
-          <section className="pt-4 space-y-2">
-            <h3 className={H}>跨度(最大號減最小號,4–38)</h3>
-            <div className="flex items-center gap-2 text-sm">
-              <NumIn v={f.spanMin} min={4} max={f.spanMax} onChange={n => set({ spanMin: n })} />
-              <span className="text-neutral-400">到</span>
-              <NumIn v={f.spanMax} min={f.spanMin} max={38} onChange={n => set({ spanMax: n })} />
-            </div>
-          </section>
-
-          <section className="pt-4 space-y-1">
-            <h3 className={H}>連號</h3>
-            <div className="flex flex-wrap">
-              {f.consecAllowed.map((on, i) => (
-                <Toggle key={i} on={on} onClick={() => set({ consecAllowed: flip(f.consecAllowed, i) })}>{CONSEC_LABELS[i]}</Toggle>
-              ))}
-            </div>
-          </section>
-
-          <section className="pt-4 space-y-2">
-            <div className="flex items-baseline justify-between">
-              <h3 className={H}>號碼標記</h3>
-              <button type="button" className={LINK} onClick={() => set({ marks: new Array(40).fill(0) })}>清除標記</button>
-            </div>
-            <div className="flex gap-3 text-xs">
-              {([1, 2, -1] as BallMark[]).map(b => (
-                <button key={b} type="button" onClick={() => setBrush(b)}
-                  className={`pb-0.5 border-b-2 ${brush === b ? 'border-neutral-900 dark:border-white text-neutral-900 dark:text-white font-semibold' : 'border-transparent text-neutral-400'}`}>
-                  {MARK_LABEL[String(b)]}
-                </button>
-              ))}
-            </div>
-            <p className="text-[11px] text-neutral-400 leading-relaxed">
-              先選上面的筆,再點號碼。必含=每組都要有;任含=這些號碼至少要有幾顆;排除=都不能有。再點一次取消。
-            </p>
-            <div className="grid grid-cols-8 gap-1">
-              {Array.from({ length: 39 }, (_, k) => k + 1).map(n => {
-                const m = f.marks[n];
-                const cls = m === 1 ? 'bg-neutral-900 text-white dark:bg-white dark:text-black'
-                  : m === 2 ? 'ring-1 ring-neutral-900 dark:ring-white text-neutral-900 dark:text-white font-semibold'
-                  : m === -1 ? 'text-neutral-300 dark:text-neutral-600 line-through'
-                  : 'text-neutral-600 dark:text-neutral-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]';
-                return (
-                  <button key={n} type="button" onClick={() => markBall(n)}
-                    className={`h-8 text-xs font-mono rounded-full ${cls}`}>{pad2(n)}</button>
-                );
-              })}
-            </div>
-            <div className="flex flex-wrap gap-x-4 text-[11px] text-neutral-500">
-              <span>必含 {f.marks.filter(m => m === 1).length}</span>
-              <span>任含 {orCount}</span>
-              <span>排除 {f.marks.filter(m => m === -1).length}</span>
-            </div>
-            {orCount > 0 && (
-              <div className="flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-300">
-                任含至少中 <NumIn v={f.orMinHits} min={1} max={5} onChange={n => set({ orMinHits: n })} /> 顆
-                {f.orMinHits > orCount && <span className="text-neutral-400">(任含號碼不夠,結果為 0)</span>}
+      <div className="grid gap-4 lg:grid-cols-[380px_1fr] items-start">
+        {/* ① 選條件 */}
+        <section className={CARD}>
+          <CardTitle step="①" title="選條件"
+            right={<button type="button" className={LINK} onClick={() => setF(defaultFilter())}>全部重置</button>} />
+          <div className="space-y-5">
+            <div>
+              <div className={LABEL}>快速組合</div>
+              <div className="flex flex-wrap gap-1.5">
+                {PRESETS.filter(p => p.id !== 'reset').map(p => (
+                  <Chip key={p.id} on={presetOn === p.id} onClick={() => setF(p.apply(defaultFilter()))}>{p.label}</Chip>
+                ))}
               </div>
-            )}
-          </section>
-        </div>
-
-        {/* 右:圖 */}
-        <div className="space-y-8 min-w-0">
-          <section className="space-y-4">
-            <div className="flex gap-5 border-b border-black/[0.06] dark:border-white/[0.06] text-sm">
-              {([['area', '面積'], ['bitmap', '點陣圖'], ['curve', '和值分布']] as [ViewTab, string][]).map(([id, label]) => (
-                <button key={id} type="button" onClick={() => setTab(id)}
-                  className={`pb-2 -mb-px border-b-2 ${tab === id ? 'border-neutral-900 dark:border-white text-neutral-900 dark:text-white font-semibold' : 'border-transparent text-neutral-400'}`}>
-                  {label}
-                </button>
-              ))}
+              {presetOn && presetOn !== 'reset' && (
+                <div className="text-[11px] text-neutral-400 mt-1.5">{PRESETS.find(p => p.id === presetOn)?.desc}</div>
+              )}
             </div>
+
+            <div>
+              <div className={LABEL}>單雙(可複選)</div>
+              <div className="flex flex-wrap gap-1.5">
+                {f.oddAllowed.map((on, i) => (
+                  <Chip key={i} on={on} onClick={() => set({ oddAllowed: flip(f.oddAllowed, i) })}>{i}單{5 - i}雙</Chip>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className={LABEL}>5 顆加起來的總和</div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SUM_QUICK.map(([a, b]) => (
+                  <Chip key={a} on={f.sumMin === a && f.sumMax === b} onClick={() => set({ sumMin: a, sumMax: b })}>
+                    {a === 15 ? '不限' : `${a}–${b}`}
+                  </Chip>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 mt-2 text-xs text-neutral-400">
+                自訂 <NumIn v={f.sumMin} min={15} max={f.sumMax} onChange={n => set({ sumMin: n })} />
+                到 <NumIn v={f.sumMax} min={f.sumMin} max={185} onChange={n => set({ sumMax: n })} />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-baseline justify-between gap-3">
+                <div className={LABEL}>號碼 <span className="text-neutral-400">點1下必含・2下排除・3下取消</span></div>
+                {(nAnd > 0 || nNot > 0) && (
+                  <button type="button" className={`${LINK} shrink-0`} onClick={() => setF(p => ({ ...p, marks: new Array(40).fill(0) }))}>清除</button>
+                )}
+              </div>
+              <div className="grid grid-cols-8 gap-1">
+                {Array.from({ length: 39 }, (_, k) => k + 1).map(n => {
+                  const m = f.marks[n];
+                  const cls = m === 1 ? 'bg-neutral-900 text-white dark:bg-white dark:text-black font-semibold'
+                    : m === -1 ? 'bg-black/[0.03] dark:bg-white/[0.03] text-neutral-300 dark:text-neutral-600 line-through'
+                    : m === 2 ? 'ring-1 ring-neutral-500 text-neutral-900 dark:text-white'
+                    : 'bg-black/[0.04] dark:bg-white/[0.06] text-neutral-700 dark:text-neutral-300 hover:bg-black/[0.08] dark:hover:bg-white/[0.1]';
+                  return (
+                    <button key={n} type="button" onClick={() => cycleBall(n)}
+                      className={`h-9 text-xs font-mono rounded-lg ${cls}`}>{pad2(n)}</button>
+                  );
+                })}
+              </div>
+              <div className="flex gap-4 mt-2 text-[11px] text-neutral-500">
+                <span><span className="inline-block w-2.5 h-2.5 rounded-sm bg-neutral-900 dark:bg-white mr-1 align-middle" />必含 {nAnd}</span>
+                <span><span className="line-through text-neutral-400 mr-1">00</span>排除 {nNot}</span>
+              </div>
+            </div>
+
+            <div className="border-t border-black/[0.06] dark:border-white/[0.06] pt-3">
+              <button type="button" onClick={() => setMore(v => !v)}
+                className="w-full flex items-center justify-between text-xs text-neutral-600 dark:text-neutral-300">
+                <span>更多條件(大小 · 跨度 · 連號){moreActive && <span className="ml-1.5 text-neutral-900 dark:text-white font-semibold">· 已設定</span>}</span>
+                <ChevronDown className={`w-4 h-4 transition-transform ${more ? 'rotate-180' : ''}`} />
+              </button>
+              {more && (
+                <div className="space-y-5 mt-4">
+                  <div>
+                    <div className={LABEL}>大號顆數(20–39 算大,可複選)</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {f.bigAllowed.map((on, i) => (
+                        <Chip key={i} on={on} onClick={() => set({ bigAllowed: flip(f.bigAllowed, i) })}>{i}大{5 - i}小</Chip>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className={LABEL}>跨度(最大號減最小號)</div>
+                    <div className="flex items-center gap-2 text-xs text-neutral-400">
+                      <NumIn v={f.spanMin} min={4} max={f.spanMax} onChange={n => set({ spanMin: n })} />
+                      到 <NumIn v={f.spanMax} min={f.spanMin} max={38} onChange={n => set({ spanMax: n })} />
+                    </div>
+                  </div>
+                  <div>
+                    <div className={LABEL}>連號(可複選)</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {f.consecAllowed.map((on, i) => (
+                        <Chip key={i} on={on} onClick={() => set({ consecAllowed: flip(f.consecAllowed, i) })}>{CONSEC_LABELS[i]}</Chip>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <div className="space-y-4 min-w-0">
+          {/* ② 看圖 */}
+          <section className={CARD}>
+            <CardTitle step="②" title="看範圍" right={
+              <div className="flex gap-1">
+                {([['area', '面積'], ['bitmap', '點陣'], ['curve', '和值']] as [ViewTab, string][]).map(([id, label]) => (
+                  <Chip key={id} on={tab === id} onClick={() => setTab(id)}>{label}</Chip>
+                ))}
+              </div>
+            } />
             {tab === 'area' && <AreaView oddHist={result.oddHist} matched={result.matched} />}
             {tab === 'bitmap' && (
               <BitmapView flags={result.flags} order={bmpSort === 'sum' ? space.sumOrder : null}
@@ -252,22 +258,22 @@ export const ComboFilterView: React.FC = () => {
             {tab === 'curve' && <CurveView base={space.baseSumHist} curr={result.sumHist} f={f} />}
           </section>
 
-          <section className="space-y-3">
-            <div className="flex items-baseline justify-between">
-              <h3 className={H}>隨機抽 10 組</h3>
+          {/* ③ 號碼 */}
+          <section className={CARD}>
+            <CardTitle step="③" title="隨機抽 10 組" right={
               <div className="flex gap-4">
                 <button type="button" className={LINK} onClick={() => setSeed(s => s + 1)}>重抽</button>
                 <button type="button" className={LINK} onClick={exportCsv} disabled={!result.matched}>匯出全部 CSV</button>
               </div>
-            </div>
+            } />
             {result.matched === 0 ? (
               <p className="text-xs text-neutral-400 py-4">目前條件交集為 0 組,請放寬條件。</p>
             ) : (
-              <ul className="divide-y divide-black/[0.06] dark:divide-white/[0.06]">
+              <ul className="grid sm:grid-cols-2 gap-x-6 divide-y sm:divide-y-0 divide-black/[0.06] dark:divide-white/[0.06]">
                 {samples.map((t, i) => (
-                  <li key={i} className="py-1.5 flex items-baseline gap-4">
-                    <span className="font-mono text-sm text-neutral-900 dark:text-white tracking-wider">{t.map(pad2).join('  ')}</span>
-                    <span className="text-[11px] text-neutral-400">和 {t.reduce((a, b) => a + b, 0)} · 跨 {t[4] - t[0]}</span>
+                  <li key={i} className="py-1.5 flex items-baseline gap-3 sm:border-b border-black/[0.06] dark:border-white/[0.06]">
+                    <span className="font-mono text-sm text-neutral-900 dark:text-white tracking-wider">{t.map(pad2).join(' ')}</span>
+                    <span className="text-[11px] text-neutral-400">和 {t.reduce((a, b) => a + b, 0)}</span>
                   </li>
                 ))}
               </ul>
