@@ -5,6 +5,7 @@ export type NavItem =
   | 'calculator'   // 連碰計算機
   | 'analysis'     // 統計分析
   | 'prediction'   // 浮動策略預測
+  | 'combo_filter' // 組合篩選(39選5全空間篩選/面積圖/歷史回測)
   | 'yahong'       // 雅宏策略(決策矩陣/單碼必贏/同區3-4球/綜合分析/資金規劃)
   | 'export'       // 匯出
   | 'risk'         // 風險與數學期望值提醒(獨立頁)

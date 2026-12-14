@@ -22,6 +22,7 @@ import { CalculatorView } from './components/views/CalculatorView';
 import { AnalysisView } from './components/views/AnalysisView';
 import { PredictionView } from './components/views/PredictionView';
 import { YahongView } from './components/views/YahongView';
+import { ComboFilterView } from './components/views/ComboFilterView';
 import { ExportView } from './components/views/ExportView';
 import { RiskView } from './components/views/RiskView';
 import { AuditView } from './components/views/AuditView';
@@ -126,6 +127,7 @@ export default function App() {
       case 'calculator': return '連碰計算機';
       case 'analysis': return '統計分析';
       case 'prediction': return '浮動策略預測';
+      case 'combo_filter': return '組合篩選';
       case 'yahong': return '雅宏策略';
       case 'export': return '匯出中心';
       case 'risk': return '風險與數學期望值';
@@ -269,6 +271,7 @@ export default function App() {
           {activeNav === 'calculator' && <CalculatorView />}
           {activeNav === 'analysis' && <AnalysisView />}
           {activeNav === 'prediction' && <PredictionView />}
+          {activeNav === 'combo_filter' && <ComboFilterView />}
           {activeNav === 'yahong' && <YahongView />}
           {activeNav === 'export' && <ExportView />}
           {activeNav === 'risk' && <RiskView />}

@@ -18,6 +18,7 @@ import {
   LogIn,
   Sparkles,
   Crosshair,
+  Funnel,
   PieChart,
 } from 'lucide-react';
 import { NavItem, ThemeMode } from '../types';
@@ -189,6 +190,7 @@ export const Sidebar: React.FC<Props> = ({
     { id: 'calculator', label: '連碰計算機', icon: <Calculator className="w-4 h-4" /> },
     { id: 'analysis', label: '統計分析', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'prediction', label: '浮動策略預測', icon: <Sparkles className="w-4 h-4" /> },
+    { id: 'combo_filter', label: '組合篩選', icon: <Funnel className="w-4 h-4" /> },
     { id: 'yahong', label: '雅宏策略', icon: <Crosshair className="w-4 h-4" /> },
     { id: 'export', label: '匯出', icon: <Download className="w-4 h-4" /> },
     { id: 'risk', label: '風險提醒', icon: <ShieldAlert className="w-4 h-4" /> },
