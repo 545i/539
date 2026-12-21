@@ -10,16 +10,10 @@ from __future__ import annotations
 
 from backend import reminder_image, watch_store
 from backend.data import all_games, get_game, load_df
-from core import drawtime, notify, pillar, render, stats
+from core import drawtime, notify, render, stats
 from core.loader import draws_as_lists
 
 
-def _pillars_hot(df, num_max: int) -> list[dict]:
-    """1800碰真三柱斷柱:任一柱連續整柱沒開,只回 current>=1(不支援的遊戲回空)。"""
-    draws = draws_as_lists(df)
-    pm = pillar.pillar_missing(draws, num_max)
-    return sorted((v for v in pm.values() if v["current"] >= 1),
-                  key=lambda v: -v["current"])
 
 
 def _pairs_hot(df, num_max: int) -> list[dict]:
@@ -28,19 +22,12 @@ def _pairs_hot(df, num_max: int) -> list[dict]:
             if p["streak"] >= 1]
 
 
-def _tens_groups(num_max: int) -> list[dict]:
-    """十位分段 → [{label:'01~09', nums:[1..9]}, ...],給單一區間斷檔用。"""
-    groups = []
-    for lbl in stats.tens_bands(num_max):
-        lo, hi = lbl.split("~")
-        groups.append({"label": lbl, "nums": list(range(int(lo), int(hi) + 1))})
-    return groups
 
 
-def _singles_hot(df, num_max: int) -> list[dict]:
-    """1800碰:單一十位段自己連續幾期沒開(斷一期就算),只回 streak>=1。"""
-    return [x for x in stats.combo_absence_alerts(df, _tens_groups(num_max), threshold=1)
-            if x["streak"] >= 1]
+def _combos_hot(df, num_max: int) -> list[dict]:
+    """1800碰排列組合:任三個十位段(012/013/023/123…)連續幾期沒一起開,只回 streak>=1。"""
+    return [c for c in stats.tens_combo_alerts(df, size=3, num_max=num_max)
+            if c["streak"] >= 1]
 
 
 def _nine_hot(df, game_key: str) -> list[dict]:
@@ -68,21 +55,17 @@ def notify_combo_watch(game_key: str) -> bool:
     try:
         g = get_game(game_key)
         df = load_df(game_key)
-        pillars = _pillars_hot(df, g.num_max) if pillar.supports(g) else []
-        singles = _singles_hot(df, g.num_max)
+        combos = _combos_hot(df, g.num_max)
         pairs = _pairs_hot(df, g.num_max)
         nine = _nine_hot(df, game_key)
     except Exception:       # noqa: BLE001 — 提醒失敗不能影響排程
         return False
-    if not pillars and not singles and not pairs and not nine:
+    if not combos and not pairs and not nine:
         return False
     lines = [f"<b>{g.name} 斷檔提醒</b>"]
-    if pillars:   # 主:1800碰真三柱斷柱(任一柱沒開 = 沒過關)
-        cells = [f"{v['name']} <b>{v['current']}</b> 期" for v in pillars]
-        lines.append("1800碰(三柱斷柱):" + "、".join(cells))
-    if singles:   # 輔助:十位段
-        cells = [f"{x['label']} <b>{x['streak']}</b> 期" for x in singles]
-        lines.append("1800碰(十位段·輔助):" + "、".join(cells))
+    if combos:    # 主:十位段排列組合(三段一起開)
+        cells = [f"{c['code']} <b>{c['streak']}</b> 期" for c in combos]
+        lines.append("1800碰(排列組合·幾期沒一起開):" + "、".join(cells))
     if pairs:     # 輔助:十位段雙雙
         cells = [f"{p['labels'][0]}×{p['labels'][1]} <b>{p['streak']}</b> 期"
                  for p in pairs]
@@ -323,13 +306,13 @@ def _game_block(g, df) -> str:
     """
     lines = [f"<b>【{g.name}】</b>", _latest_line(df)]
 
-    # 1800碰(單一區間):每個十位段自己連續幾期沒開(斷一期就列;0 期不列),全 0 保留標題
-    hot_singles = _singles_hot(df, g.num_max)
-    if hot_singles:
-        cells = [f"{x['label']}·{x['streak']:02d}" for x in hot_singles]
-        lines.append("<u>1800碰</u>(單一區間·幾期沒開)\n<pre>" + "  ".join(cells) + "</pre>")
+    # 1800碰(排列組合):任三個十位段 012/013/023/123 連續幾期沒一起開(0 期不列),全 0 保留標題
+    hot_combos = _combos_hot(df, g.num_max)
+    if hot_combos:
+        cells = [f"{c['code']}·{c['streak']:02d}" for c in hot_combos]
+        lines.append("<u>1800碰</u>(排列組合·幾期沒一起開)\n<pre>" + "  ".join(cells) + "</pre>")
     else:
-        lines.append("<u>1800碰</u> 單一區間目前無斷檔(每段近期都有開)")
+        lines.append("<u>1800碰</u> 排列組合目前無斷檔(各組合上期都一起開)")
 
     # 1800碰(雙雙):只列「連續 >=1 期沒一起開」的十位段配對(0 期不列);全 0 保留標題
     hot_pairs = sorted(

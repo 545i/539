@@ -324,6 +324,38 @@ def combo_absence_alerts(df: pd.DataFrame, combos: list[dict],
     return out
 
 
+def tens_combo_alerts(df: pd.DataFrame, size: int = 3,
+                      num_max: int = NUM_MAX) -> list[dict]:
+    """十位段排列組合:任取 size 段(39 → 012 / 013 / 023 / 123),連續幾期沒『一起開』。
+
+    段號 = 十位頭(0=01~09、1=10~19、2=20~29、3=30~39)。一期『一起開』= 組合內
+    每一段當期都至少開出一顆;streak = 距上次一起開幾期、max_gap = 歷史最長。
+    回傳依 streak 由大到小(同 streak 依組合碼):
+      {"code": "012", "bands": (0,1,2), "streak": int, "max_gap": int}
+    """
+    from itertools import combinations
+    bands = tens_bands(num_max)
+    n_bands = len(bands)
+    present = [{_tens_index(n, n_bands) for n in draw} for draw in draws_as_lists(df)]
+    out = []
+    for combo in combinations(range(n_bands), size):
+        need = set(combo)
+        hits = [need <= seen for seen in present]
+        streak = 0
+        for h in reversed(hits):
+            if h:
+                break
+            streak += 1
+        run = max_gap = 0
+        for h in hits:
+            run = 0 if h else run + 1
+            max_gap = max(max_gap, run)
+        out.append({"code": "".join(str(i) for i in combo), "bands": combo,
+                    "streak": streak, "max_gap": max_gap})
+    out.sort(key=lambda d: (-d["streak"], d["code"]))
+    return out
+
+
 def combo_cooccurrence_alerts(df: pd.DataFrame, combos: list[dict],
                              threshold: int = 3) -> list[dict]:
     """自訂『區間組合同時出現』:數個區間,連續幾期『沒有全部同時開出』。

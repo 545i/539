@@ -158,14 +158,9 @@
     const DEMO = {
       game: "今彩539", issue: "114000221", date: "2026-08-28", time: "20:30",
       nums: [3, 12, 20, 25, 31],
-      pillars: [
-        { name: "第一柱", label: "10~18", current: 4, max_gap: 4, alert: true },
-        { name: "第二柱", label: "20~29", current: 0, max_gap: 5, alert: false },
-        { name: "第三柱", label: "01~09、19、30~39", current: 1, max_gap: 1, alert: false }
-      ],
-      singles: [
-        { label: "2頭", streak: 3, alert: true },
-        { label: "0頭", streak: 1, alert: true }
+      combos: [
+        { code: "013", streak: 5, max_gap: 9, alert: true },
+        { code: "123", streak: 2, max_gap: 11, alert: false }
       ],
       pairs: [
         { a: "0頭", b: "2頭", streak: 4, alert: true },
@@ -223,29 +218,24 @@
       return `<div class="snap">${oe}${nine}</div>`;
     }
 
-    // 1800碰 斷檔(整合):三柱斷柱 + 十位段 + 十位段配對
+    // 1800碰 斷檔(整合):十位段排列組合(三段一起開)+ 十位段配對
     function pillar1800Section(d) {
-      const hasP = d.pillars && d.pillars.length;
-      if (!hasP && !(d.singles && d.pairs)) return "";
-      const pillarChips = hasP ? d.pillars.map(p =>
-        `<span class="chip ${p.alert ? "warn" : ""}">${p.name} ${p.label} <b>${p.current}</b>期沒開</span>`).join("") : "";
-      const singleChips = (d.singles && d.singles.length)
-        ? `<div class="chips">${d.singles.map(s =>
-            `<span class="chip ${s.alert ? "warn" : ""}">${s.label} <b>${s.streak}</b>期沒開</span>`).join("")}</div>`
-        : `<div class="okline">各十位段近期都有開 ✓</div>`;
+      if (!d.combos && !d.pairs) return "";
+      const combos = d.combos || [];
+      const comboChips = combos.length
+        ? `<div class="chips">${combos.map(c =>
+            `<span class="chip ${c.alert ? "warn" : ""}">${c.code} <b>${c.streak}</b>期沒一起開</span>`).join("")}</div>`
+        : `<div class="okline">各排列組合上期都一起開 ✓</div>`;
       const pairChips = (d.pairs && d.pairs.length)
         ? `<div class="chips">${d.pairs.map(p =>
             `<span class="chip ${p.alert ? "warn" : ""}">${p.a}·${p.b} <b>${p.streak}</b>期</span>`).join("")}</div>`
         : `<div class="okline">各十位段配對近期都有一起開 ✓</div>`;
-      const warnN = hasP ? d.pillars.filter(p => p.alert).length : 0;
-      const hint = warnN ? `${warnN} 柱達 4 期示警` : "任一柱斷 4 期未過關";
-      const pillarRow = hasP
-        ? `<div class="row"><div class="lab">三柱斷柱</div><div class="val"><div class="chips">${pillarChips}</div></div></div>` : "";
+      const warnN = combos.filter(c => c.alert).length;
+      const hint = warnN ? `${warnN} 組沒一起開` : "0/1/2/3 頭任三段 · 斷 1 期就列";
       return `<div class="sec">
-        <div class="sh"><span class="bar"></span><span class="t">1800碰 · 斷檔追蹤</span><span class="h">${hint}</span></div>
+        <div class="sh"><span class="bar"></span><span class="t">1800碰 · 排列組合</span><span class="h">${hint}</span></div>
         <div class="panel">
-          ${pillarRow}
-          <div class="row"><div class="lab">十位段</div><div class="val">${singleChips}</div></div>
+          <div class="row"><div class="lab">排列組合</div><div class="val">${comboChips}</div></div>
           <div class="row"><div class="lab">十位段配對</div><div class="val">${pairChips}</div></div>
         </div></div>`;
     }
