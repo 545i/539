@@ -3,6 +3,7 @@ import {createPortal} from 'react-dom';
 import {X, ClipboardPaste, ListChecks, Upload, AlertTriangle, CheckCircle2} from 'lucide-react';
 import {api, QuickImportDTO, QuickImportErrorDTO, QuickImportWarningDTO, LedgerMode, TensPairDTO, GameKey} from '../api/client';
 import {useAsync} from '../api/useAsync';
+import {TensCombos, useTensCombos} from './TensCombos';
 import {useAuth} from '../api/useAuth';
 import {useGame} from '../api/useGame';
 import {useEditions} from '../api/useEditions';
@@ -419,6 +420,9 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
     [selGame, isOpen],
   );
   const brokenPairs = (pairs.data ?? []).filter(p => p.streak >= 1);
+  // 主:十位段排列組合(012/013/023/123)幾期沒一起開 —— 與 Telegram 提醒一致
+  const comboNumMax = games.find(g => g.key === selGame)?.num_max ?? 39;
+  const tensCombos = useTensCombos(isOpen ? selGame : null, comboNumMax);
 
   if (!isOpen) return null;
 
@@ -715,7 +719,7 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
             </div>
           </div>
 
-          {/* 區間斷檔提醒(參考用):依目前遊戲,只顯示未開的區段配對 */}
+          {/* 1800碰提醒(參考用):排列組合(主)+ 十位段配對(輔助),只列斷檔中的 */}
           <div className="rounded-xl border border-black/[0.08] dark:border-white/[0.08] bg-black/[0.02] dark:bg-white/[0.03] p-3 space-y-2">
             <div className="flex items-center gap-1.5 text-[calc(10px*var(--fs))] uppercase tracking-[0.2em] font-semibold text-neutral-400">
               <AlertTriangle className="w-3.5 h-3.5" />
@@ -724,10 +728,14 @@ export const QuickImportModal: React.FC<Props> = ({isOpen, onClose, onImported, 
             {!selGame && (
               <div className="text-[calc(11px*var(--fs))] text-neutral-400">先在上方選一款遊戲才顯示斷檔提醒。</div>
             )}
+            {selGame && <TensCombos state={tensCombos} numMax={comboNumMax} />}
+            {selGame && (
+              <div className="text-[calc(11px*var(--fs))] font-semibold text-neutral-600 dark:text-neutral-300 pt-1">十位段配對(兩段一起沒開)</div>
+            )}
             {selGame && pairs.loading && <div className="text-[calc(11px*var(--fs))] text-neutral-400">載入中…</div>}
             {selGame && !pairs.loading && brokenPairs.length === 0 && (
               <div className="text-[calc(11px*var(--fs))] text-neutral-400">
-                各十位區段近期都有開出，目前沒有連續未開的組合。
+                各十位段配對近期都有開出。
               </div>
             )}
             <div className="flex flex-wrap gap-1.5">

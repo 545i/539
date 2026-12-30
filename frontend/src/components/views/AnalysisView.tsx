@@ -4,10 +4,11 @@ import {
   Plus, Trash2, RotateCcw, Target,
 } from 'lucide-react';
 import {
-  api, ComboAbsenceDTO, ComboTogetherDTO, ComboTogetherIn, IntervalGroupIn, IntervalPairDTO, PillarInfoDTO,
+  api, ComboTogetherDTO, ComboTogetherIn, IntervalGroupIn, IntervalPairDTO, PillarInfoDTO,
 } from '../../api/client';
 import { useAsync } from '../../api/useAsync';
 import { useGame } from '../../api/useGame';
+import { TensCombos, useTensCombos } from '../TensCombos';
 
 const WINDOW = 830; // 冷熱號取樣上限(資料不足時以實際期數為準)
 const HIST_OPTIONS = [20, 30, 50, 100] as const;
@@ -294,22 +295,8 @@ export const AnalysisView: React.FC = () => {
   const alertPairs = pairs.filter(p => p.alert);
   const quietPairs = pairs.filter(p => !p.alert && p.streak >= 1);
 
-  // 單一區間斷檔:每個區間自己連續幾期沒開(不是配對)。門檻同上(預設 +1)。
-  const intervalAbsence = useAsync<ComboAbsenceDTO[]>(
-    () =>
-      intervals.length >= 1
-        ? api.comboAbsence(gameKey, intervals, threshold)
-        : Promise.resolve([]),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [gameKey, threshold, intervalsKey],
-  );
-  // 只列「已經沒開」的單一區間(streak >= 1),久的排前面
-  const absentSingles = useMemo(
-    () => (intervalAbsence.data ?? [])
-      .filter(x => x.streak >= 1)
-      .sort((a, b) => b.streak - a.streak),
-    [intervalAbsence.data],
-  );
+  // 1800碰 排列組合(012/013/023/123)幾期沒一起開 —— 與 Telegram 提醒一致
+  const tensCombos = useTensCombos(gameKey, numMax);
 
   // 區間管理:改動一律寫進 intervalMap[gameKey],之後就走使用者自己那份
   const updateIntervals = (fn: (cur: IntervalGroupIn[]) => IntervalGroupIn[]) =>
@@ -560,9 +547,9 @@ export const AnalysisView: React.FC = () => {
             <div className="flex items-center gap-2 text-neutral-900 dark:text-white font-display font-bold text-sm uppercase tracking-wide">
               <Bell className="w-4 h-4 text-amber-500" />
               <span>1800碰斷檔提醒</span>
-              {alertPairs.length > 0 && (
+              {tensCombos.broken.length + alertPairs.length > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[calc(10px*var(--fs))] font-mono font-bold">
-                  {alertPairs.length} 組警示
+                  {tensCombos.broken.length + alertPairs.length} 組警示
                 </span>
               )}
             </div>
@@ -579,7 +566,7 @@ export const AnalysisView: React.FC = () => {
           </div>
 
           <div className="text-[calc(11px*var(--fs))] text-neutral-500 dark:text-neutral-400">
-            自訂的兩個號碼區間連續 {threshold} 期都沒開出號碼就跳警示;
+            排列組合:任三個十位段沒在同一期一起開,斷 1 期就列。區間配對:兩個區間連續 {threshold} 期都沒開出號碼就跳警示;
             目前 {gameName} 有 {intervals.length} 個區間、共 {pairs.length} 組配對
             {isCustom ? '(已套用自訂區間)' : '(預設十位分段)'}。
           </div>
@@ -678,28 +665,8 @@ export const AnalysisView: React.FC = () => {
             </div>
           )}
 
-          {/* 單一區間斷檔:每個區間自己連續幾期沒開(斷一期就提醒),不是配對 */}
-          {!intervalAbsence.loading && !intervalAbsence.error && absentSingles.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-[calc(11px*var(--fs))] font-semibold text-neutral-600 dark:text-neutral-300">單一區間斷檔(幾期沒開)</div>
-              <div className="flex flex-wrap gap-1.5">
-                {absentSingles.map(x => (
-                  <span
-                    key={x.label}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[calc(11px*var(--fs))] font-mono font-semibold ${
-                      x.alert
-                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                        : 'bg-black/[0.04] dark:bg-white/[0.06] text-neutral-600 dark:text-neutral-300'
-                    }`}
-                  >
-                    <span className="font-sans">{x.label}</span>
-                    <span className="font-bold">{x.streak} 期沒開</span>
-                    {x.max_gap > x.streak && <span className="text-neutral-400 font-normal">·最長 {x.max_gap}</span>}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
+          {/* 主:十位段排列組合(三段一起開),斷 1 期就列;輔助:下方區間配對 */}
+          <TensCombos state={tensCombos} numMax={numMax} />
 
           <div className="text-[calc(11px*var(--fs))] font-semibold text-neutral-600 dark:text-neutral-300 pt-1">區間配對斷檔(兩區間一起沒開)</div>
           {intervalPairs.loading && <div className="text-xs text-neutral-400">載入區間統計中…</div>}
